@@ -46,13 +46,9 @@ services:
     volumes: *production-inputs
   worker1:
     volumes: *production-inputs
-  worker2:
-    volumes: *production-inputs
   worker-light1:
     volumes: *production-inputs
   worker-light2:
-    volumes: *production-inputs
-  worker-light3:
     volumes: *production-inputs
   data-service-api:
     environment:

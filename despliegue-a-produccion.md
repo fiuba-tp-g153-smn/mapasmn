@@ -215,7 +215,7 @@ Las rutas `/health` indican que los procesos responden. La disponibilidad de dat
 
 ```sh
 docker compose ps
-docker compose logs -f --tail=100 producer worker1 worker2 worker-light1 worker-light2 worker-light3
+docker compose logs -f --tail=100 producer worker1 worker-light1 worker-light2
 make down
 ```
 

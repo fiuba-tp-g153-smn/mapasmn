@@ -25,7 +25,7 @@ prod: setup
 	fi; \
 	$(PROD_COMPOSE) "$$@" config --quiet; \
 	docker network inspect data_service_network >/dev/null 2>&1 || docker network create data_service_network >/dev/null; \
-	$(PROD_COMPOSE) "$$@" up -d --build --wait --wait-timeout 900 rabbitmq seaweedfs redis data-service-api data-service-sync alerts-service metrics-api worker1 worker2 worker-light1 worker-light2 worker-light3; \
+	$(PROD_COMPOSE) "$$@" up -d --build --wait --wait-timeout 900 rabbitmq seaweedfs redis data-service-api data-service-sync alerts-service metrics-api worker1 worker-light1 worker-light2; \
 	$(PROD_COMPOSE) "$$@" up -d --build --wait --wait-timeout 300 producer visualizer
 
 # Beta-1 uses the production variants of the three HTTP components and the
