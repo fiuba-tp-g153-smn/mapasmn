@@ -1,6 +1,6 @@
 # Despliegue productivo
 
-El perfil de producción ejecuta los cuatro componentes de MapaSMN con el catálogo completo de productos y cinco workers de procesamiento. La instalación se configura desde el `.env` de la raíz y se inicia con `make prod`, siguiendo el mismo esquema de trabajo que Beta-1.
+El perfil de producción ejecuta los cuatro componentes de MapaSMN con el catálogo completo de productos y tres workers de procesamiento: uno normal y dos livianos. La instalación se configura desde el `.env` de la raíz y se inicia con `make prod`, siguiendo el mismo esquema de trabajo que Beta-1.
 
 ## Contenidos
 
@@ -19,12 +19,14 @@ El perfil de producción ejecuta los cuatro componentes de MapaSMN con el catál
 
 ## Requisitos
 
-El servidor necesita Linux, Docker Engine, Git, `make` y `envsubst`, incluido en GNU gettext.
+El servidor necesita Linux, Docker Engine, Docker Compose 2.24.4 o posterior, Git, `make` y `envsubst`, incluido en GNU gettext. El uso de `!override` en la composición [requiere Compose 2.24.4 o posterior](https://docs.docker.com/desktop/features/vmm/performance-checks/compose-startup/); se validó con 2.40.3.
 
 Además, la instalación requiere:
 
-- Al menos 8 cores y 24 GB de RAM para ejecutar todos los servicios con caché, además de almacenamiento suficiente para entradas, productos y bases de datos.
+- Al menos 8 cores y 16 GB de RAM para el perfil actual, con tres workers y una caché Redis de 100 MB, además de almacenamiento suficiente para entradas, productos y bases de datos.
 - Acceso a NOAA, ECMWF, NOMADS, IGN y la API del SMN. Los archivos de GLM, SINARAME, INTA y WRF deben estar disponibles según se describe en el paso 3.
+
+Redis se inicia con `--maxmemory 100mb --maxmemory-policy volatile-ttl`. `data-service/settings.json` configura `sync.prefetch=false`: los mosaicos se leen bajo demanda desde SeaweedFS ante una falta en Redis y se guardan en caché. Los mapas base usan `basemap.backup_mode=backup_only`, con respaldo en S3 sin poblar Redis. El límite corresponde a la caché, no a toda la memoria del proceso Redis ni del sistema. Los contenedores no tienen límites de RAM; se debe verificar el pico de consumo con las fuentes y la carga de la instalación antes de ampliar productos o concurrencia.
 
 En Debian o Ubuntu, las herramientas auxiliares se instalan con:
 
@@ -178,7 +180,7 @@ Durante el desarrollo y la validación, el equipo desplegó el sistema en un ser
 make prod
 ```
 
-El comando regenera la configuración, valida la composición, crea la red compartida y construye las imágenes. Primero inicia la infraestructura, las API y los workers; después habilita el productor y el visualizador. Los contenedores quedan ejecutándose en segundo plano: quince con MySQL incluido o catorce con MySQL externo.
+El comando regenera la configuración, valida la composición, crea la red compartida y construye las imágenes. Primero inicia la infraestructura, las API y los tres workers (`worker1`, `worker-light1` y `worker-light2`); después habilita el productor y el visualizador. Los contenedores quedan ejecutándose en segundo plano: trece con MySQL incluido o doce con MySQL externo.
 
 Este orden permite que los workers completen su inicialización antes de recibir nuevos trabajos. La primera construcción y la preparación de las capas administrativas pueden demorar varios minutos. Si un servicio no alcanza su estado de salud, el comando informa el error. Su estado y sus registros se consultan con:
 
@@ -209,7 +211,15 @@ Desde un puesto de operación se abre `http://<servidor>:6010` y se comprueba:
 2. La actualización de las estaciones meteorológicas y de las pestañas del panel de estado.
 3. La intersección de un polígono y la generación de un aviso de ensayo, con sus imágenes, marca de agua del SMN y persistencia, antes de habilitar su integración al circuito oficial.
 
-Las rutas `/health` indican que los procesos responden. La disponibilidad de datos se verifica con `/sync/status`, los trabajos terminados y las capas del mapa. `alerts-service` puede responder HTTP mientras recupera capas faltantes, por lo que la prueba de intersección forma parte de esta verificación.
+Las rutas `/health` indican que los procesos responden. La disponibilidad de datos se verifica con los trabajos terminados y las capas del mapa; `/sync/status` permite consultar el estado del servicio de datos, pero con `sync.prefetch=false` no se espera una precarga de todos los mosaicos. `alerts-service` puede responder HTTP mientras recupera capas faltantes, por lo que la prueba de intersección forma parte de esta verificación.
+
+El límite efectivo de la caché se consulta desde el servidor:
+
+```sh
+docker compose exec redis redis-cli CONFIG GET maxmemory maxmemory-policy
+```
+
+Debe informar `maxmemory=104857600` (100 MiB, configurados como `100mb`) y `maxmemory-policy=volatile-ttl`.
 
 ## Operación habitual
 

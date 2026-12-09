@@ -4,7 +4,7 @@ Este repositorio reúne los cuatro componentes de MapaSMN y fija la versión de 
 
 El perfil recomendado para una primera instalación es Beta-1. Fue preparado para una máquina virtual con 8 GB de memoria y mantiene el circuito completo del sistema. Recibe datos meteorológicos reales, los procesa, los publica mediante las API y permite generar avisos desde el visualizador. Para reducir el consumo, utiliza dos workers y habilita una selección acotada de productos.
 
-El perfil productivo ejecuta el catálogo completo y utiliza cinco workers de procesamiento. Para levantar todos los servicios con caché se esperan al menos 8 cores y 24 GB de RAM. Se inicia con `make prod` y permite utilizar tanto el MySQL incluido como una instancia del organismo. El procedimiento se detalla en la [guía de despliegue productivo](./despliegue-a-produccion.md).
+El perfil productivo ejecuta el catálogo completo y utiliza tres workers de procesamiento: uno normal y dos livianos. Está configurado para servidores con al menos 8 cores y 16 GB de RAM, con una caché Redis limitada a 100 MB y lectura de mosaicos bajo demanda desde SeaweedFS. Se inicia con `make prod` y permite utilizar tanto el MySQL incluido como una instancia del organismo. El procedimiento se detalla en la [guía de despliegue productivo](./despliegue-a-produccion.md).
 
 La documentación técnica completa se publica con el visualizador. La sección [Beta-1, el sistema completo y liviano](https://github.com/fiuba-tp-g153-smn/visualizer/blob/main/docs/tecnica/operacion/beta-1.md) explica el criterio con el que se armó este perfil.
 
@@ -28,7 +28,9 @@ La documentación técnica completa se publica con el visualizador. La sección 
 
 ## Requisitos
 
-La máquina debe tener Docker Engine, Docker Compose 2.20 o posterior, Git, `make`, un shell POSIX y `envsubst`, incluido en GNU gettext. También necesita espacio para los datos crudos, el almacén de objetos, Redis y MySQL. La ejecución productiva de todos los servicios con caché requiere al menos 8 cores y 24 GB de RAM, sus requisitos se detallan en la [guía de producción](./despliegue-a-produccion.md).
+La máquina debe tener Docker Engine, Docker Compose 2.24.4 o posterior, Git, `make`, un shell POSIX y `envsubst`, incluido en GNU gettext. La composición de producción utiliza `!override`, que [requiere Compose 2.24.4 o posterior](https://docs.docker.com/desktop/features/vmm/performance-checks/compose-startup/); se validó con 2.40.3. También necesita espacio para los datos crudos, el almacén de objetos, Redis y MySQL. Beta-1 está preparado para 8 GB de RAM; el perfil productivo completo está configurado para al menos 8 cores y 16 GB de RAM. Sus requisitos se detallan en la [guía de producción](./despliegue-a-produccion.md).
+
+Ambos perfiles usan Redis con `--maxmemory 100mb` y la política de expulsión `volatile-ttl`. En `data-service/settings.json`, `sync.prefetch=false` evita precargar todos los mosaicos: se consultan en Redis y, ante una falta, se leen desde SeaweedFS y se guardan en caché. Los mapas base usan `basemap.backup_mode=backup_only`, con respaldo en S3 sin poblar Redis. El límite de 100 MB corresponde a la caché de Redis; su proceso y el resto de los servicios consumen memoria adicional. Los contenedores no tienen límites de RAM, por lo que el consumo debe comprobarse con los productos y la carga de cada instalación.
 
 En Debian o Ubuntu, las herramientas auxiliares se instalan con:
 
@@ -84,7 +86,7 @@ Las tres direcciones de servicios quedan incorporadas al visualizador durante la
 
 ### Definir las entradas meteorológicas
 
-El objetivo de Beta-1 es conectar la mayor cantidad posible de productos con las fuentes disponibles en la instalación. `settings-beta-1.json` define el modo y la ubicación de cada una. El archivo versionado constituye un punto de partida, no una decisión que deba conservarse en todos los servidores.
+El objetivo de Beta-1 es conectar la mayor cantidad posible de productos con las fuentes disponibles en la instalación. `tiles-processor/settings-beta-1.json` define el modo y la ubicación de cada una. El archivo versionado constituye un punto de partida, no una decisión que deba conservarse en todos los servidores.
 
 | Fuente | Modo inicial | Qué debe revisar el operador |
 |---|---|---|
@@ -102,7 +104,7 @@ Todos los productos habilitados deben quedar asociados con una fuente que el ser
 - `external-provider-opendata` descarga ECMWF IFS desde Open Data;
 - `external-provider-nomads` descarga GFS mediante `grib_filter`.
 
-Una fuente en modo `local` necesita una variable `<PREFIX>_INPUT_DIR` en el `.env` generado para `tiles-processor` y un bind mount de sólo lectura en `docker-compose-beta-1.yaml`. La composición requiere las siguientes cuatro carpetas. INTA está deshabilitado en el perfil Beta-1, por lo que su carpeta puede estar vacía:
+Una fuente en modo `local` necesita una variable `<PREFIX>_INPUT_DIR` en el `.env` de la raíz, su entrada en `scripts/env-templates/tiles-processor.env` y un bind mount de sólo lectura en `tiles-processor/docker-compose-beta-1.yaml`. Las cuatro variables actuales ya están incluidas en la plantilla. La composición requiere las siguientes cuatro carpetas. INTA está deshabilitado en el perfil Beta-1, por lo que su carpeta puede estar vacía:
 
 ```dotenv
 GOES19_GLM_INPUT_DIR=/srv/mapasmn/input/goes19-glm
@@ -114,6 +116,7 @@ WRF_ARG4K_INPUT_DIR=/srv/mapasmn/input/wrf-arg4k
 ```yaml
 x-input-volumes: &input-volumes
   - ./data:/app/data
+  - ./settings-beta-1.json:/app/settings.json:ro
   - ${GOES19_GLM_INPUT_DIR}:/app/data/goes19-glm:ro
   - ${RADAR_SINARAME_INPUT_DIR}:/app/data/radar-sinarame:ro
   - ${RADAR_INTA_INPUT_DIR}:/app/data/radar-inta:ro
@@ -195,6 +198,8 @@ curl -f http://<vm>:6006/health
 curl -f http://<vm>:6006/sync/status
 curl -f http://<vm>:6007/health
 curl -f http://<vm>:6020/health
+curl -f http://<vm>:6020/api/summary
+curl -f http://<vm>:6020/api/live
 curl -f http://<vm>:6010/
 ```
 
@@ -205,6 +210,14 @@ docker compose -f compose.beta-1.yaml logs -f producer
 ```
 
 Cada fuente informa su modo, el directorio interno y si encontró archivos. Un tick sano que sólo publica ABI no demuestra que las entradas locales estén bien montadas. GLM, radar y WRF deben aparecer en ese resumen cuando sus carpetas contienen datos.
+
+La ruta `/sync/status` informa el estado del servicio de datos; con `sync.prefetch=false` no se espera una precarga de todos los mosaicos. La disponibilidad se comprueba abriendo productos recientes en el mapa. Para verificar el límite efectivo de Redis:
+
+```sh
+docker compose -f compose.beta-1.yaml exec redis redis-cli CONFIG GET maxmemory maxmemory-policy
+```
+
+Debe informar `maxmemory=104857600` (100 MiB, configurados como `100mb`) y `maxmemory-policy=volatile-ttl`.
 
 Al generar un aviso de prueba, comprobar que la marca de agua del SMN aparezca en las imágenes resultantes.
 
@@ -219,9 +232,16 @@ docker compose -f compose.beta-1.yaml logs -f producer worker1 worker-light1
 
 `make beta1-down` elimina los contenedores y las redes del proyecto, pero conserva los datos. `make down` detiene tanto la composición completa como Beta-1.
 
-Para instalar una nueva revisión fijada por este repositorio:
+Para instalar una nueva revisión fijada por este repositorio, primero se suspende el ingreso de nuevos avisos y se detiene el productor:
 
 ```sh
+docker compose -f compose.beta-1.yaml stop producer
+```
+
+Se espera a que terminen los trabajos activos de procesamiento y avisos y se vacíen las colas, consultando el panel de estado y `/api/live`. Después se detienen todos los workers juntos: al arrancar, cada uno limpia el directorio temporal compartido. Con los datos respaldados, la actualización continúa con:
+
+```sh
+make beta1-down
 git pull --ff-only
 git submodule update --init --recursive
 make setup
@@ -245,11 +265,11 @@ make beta1
 | `5672`, `15672` | RabbitMQ y su panel |
 | `8888`, `9333`, `23646` | Servicios internos de SeaweedFS |
 
-Beta-1 publica los puertos indicados en la tabla. El perfil productivo publica los cuatro servicios HTTP y mantiene la infraestructura en las redes internas de Docker. La política de acceso se define según la red de la instalación; las opciones de configuración se describen en la guía de [endurecimiento](./visualizer/docs/tecnica/seguridad/endurecimiento.md).
+Los puertos de la tabla son los valores predeterminados de Beta-1; Redis permanece en la red interna de Docker. El perfil productivo publica los cuatro servicios HTTP y mantiene la infraestructura en las redes internas de Docker. La política de acceso se define según la red de la instalación; las opciones de configuración se describen en la guía de [endurecimiento](./visualizer/docs/tecnica/seguridad/endurecimiento.md).
 
 ## Producción completa y desarrollo
 
-`make prod` inicia el perfil completo con cinco workers y los productos definidos en `tiles-processor/settings.json`. Utiliza las cuatro carpetas del `.env` y aplica la configuración de producción sobre los Compose de los componentes, reemplazando las [rutas del despliegue original](./despliegue-a-produccion.md#rutas-del-despliegue-original). Los servicios HTTP se acceden mediante los puertos configurados del servidor y la infraestructura permanece en redes internas. Los contenedores se ejecutan en segundo plano. La variable `MYSQL_BUNDLED_MODE` permite elegir entre MySQL incluido (`true`) o el servidor del organismo (`false`); ambos se inician con `make prod`. Las credenciales y los requisitos del modo externo se detallan en la guía productiva.
+`make prod` inicia el perfil completo con tres workers (`worker1`, `worker-light1` y `worker-light2`) y los productos definidos en `tiles-processor/settings.json`. Utiliza las cuatro carpetas del `.env` y aplica la configuración de producción sobre los Compose de los componentes, reemplazando las [rutas del despliegue original](./despliegue-a-produccion.md#rutas-del-despliegue-original). Primero espera a que la infraestructura, las API y los workers estén listos; después inicia el productor y el visualizador. Los servicios HTTP se acceden mediante los puertos configurados del servidor y la infraestructura permanece en redes internas. Los contenedores se ejecutan en segundo plano: trece con MySQL incluido o doce con MySQL externo. La variable `MYSQL_BUNDLED_MODE` permite elegir entre MySQL incluido (`true`) o el servidor del organismo (`false`); ambos se inician con `make prod`. Las credenciales y los requisitos del modo externo se detallan en la guía productiva.
 
 La [guía de despliegue productivo](./despliegue-a-produccion.md) describe la instalación mediante Docker Compose CLI y su configuración de red y persistencia.
 
@@ -262,4 +282,4 @@ La [guía de despliegue productivo](./despliegue-a-produccion.md) describe la in
 | `alerts-service` | API de generación de avisos y MySQL local, código montado desde el repositorio y recarga automática. |
 | `visualizer` | Servidor de desarrollo Angular en el puerto `4200`, con recarga automática y compilación inicial de la documentación. |
 
-Estos entornos permiten modificar y probar los componentes localmente. Los cambios de código del procesador requieren reconstruir su imagen. Para instalar el sistema se utiliza `make beta1` o `make prod`.
+Estos entornos permiten modificar y probar los componentes localmente. El Compose de desarrollo de `data-service` conserva una caché Redis de hasta 5 GB; el límite de 100 MB corresponde a los perfiles de instalación Beta-1 y producción. Los cambios de código del procesador requieren reconstruir su imagen. Para instalar el sistema se utiliza `make beta1` o `make prod`.
